@@ -1,0 +1,1062 @@
+// ============================================================
+// СТОЛЫ: заполнение сцены фрагментами — v57
+// Исправлено:
+//   - Одна хост-панель на весь скрипт (создается в начале, удаляется в конце)
+//   - Все объекты монтируются на эту панель через Mount1
+//   - Позиционирование через габаритные рамки (topBoxOf)
+//   - Сдвиги по разницам "цель − сейчас"
+// ============================================================
+
+// ================= [1] КОНСТАНТЫ =================
+var FILE_OPTIONS = 'Настройки_Голы.xml';
+var FRAG_LEFT   = 'Стол Мойка Угол Л1';
+var FRAG_RIGHT  = 'Стол Мойка Угол П1';
+var FRAG_FRIDGE = 'Холодильник 600 мм';
+var FRAG_PENAL  = 'Пенал 1 ящик';
+var FRAG_OVEN   = 'Стол Под Духовку';
+var FRAG_TABLE  = 'Стол';
+var OVEN_W      = 600;
+var MIN_TABLE_W = 150;
+var MAX_UNIFORM_W = 870;
+var STANDARD_W = 600;
+var MIN_GAP_SINK = 150;
+var ONE_TABLE_MAX = 600;
+var MAX_SINK_W = 1200;
+var PLUG_PR_NAME = 'Бок Пр Верх Пл';
+var PLUG_LV_NAME = 'Бок ЛВ верх Пл';
+var DEFAULT_ROW_H = 822;
+var ROW_CFG = {
+    'false': { X: { rot: 180 }, Z: { rot: -90 } },
+    'true':  { X: { rot: 180 }, Z: { rot: -90 } }
+};
+
+
+
+// ================= [2] ПАРАМЕТРЫ =================
+var props = Action.Properties;
+try { props.Clear(); } catch (e) {}
+
+var pDirLow = props.NewSelector('Папка «Гола низ»', '');
+pDirLow.Store = true;
+pDirLow.OnClick = function () {
+    var v = system.askFolder('Папка «Гола низ»', pDirLow.Value);
+    if (v) pDirLow.Value = v;
+};
+
+var pDirHigh = props.NewSelector('Папка «Гола верх»', '');
+pDirHigh.Store = true;
+pDirHigh.OnClick = function () {
+    var v = system.askFolder('Папка «Гола верх»', pDirHigh.Value);
+    if (v) pDirHigh.Value = v;
+};
+
+var pDirPlug = props.NewSelector('Папка «Заглушка»', '');
+pDirPlug.Store = true;
+pDirPlug.OnClick = function () {
+    var v = system.askFolder('Папка «Заглушка»', pDirPlug.Value);
+    if (v) pDirPlug.Value = v;
+};
+
+var pCornerRight = props.NewBool('Угол правый', false); pCornerRight.Store = true;
+var pFridgeX = props.NewBool('Холодильник (ряд X)', false); pFridgeX.Store = true;
+var pPenalX = props.NewBool('Пенал (ряд X)', false); pPenalX.Store = true;
+var pOvenX = props.NewBool('Духовка (ряд X)', false); pOvenX.Store = true;
+var pFridgeZ = props.NewBool('Холодильник (ряд Z)', false); pFridgeZ.Store = true;
+var pPenalZ = props.NewBool('Пенал (ряд Z)', false); pPenalZ.Store = true;
+var pOvenZ = props.NewBool('Духовка (ряд Z)', false); pOvenZ.Store = true;
+var pPlugPR = props.NewBool('Заглушка ПР', false); pPlugPR.Store = true;
+var pPlugLV = props.NewBool('Заглушка ЛВ', false); pPlugLV.Store = true;
+var pPlugThickness = props.NewString('Толщина заглушки, мм', '18'); pPlugThickness.Store = true;
+var pRowHeight = props.NewString('Высота ряда, мм', '' + DEFAULT_ROW_H); pRowHeight.Store = true;
+var pTableName = props.NewString('Имя стола', 'Стол'); pTableName.Store = true;
+
+var pBtnCheck = props.NewButton('Проверить пути');
+var pBtnRun   = props.NewButton('Собрать кухню');
+
+function B(p) { return p.Value === true; }
+function Bnum(p) {
+    if (!p) return 18;
+    var v = parseFloat('' + p.Value);
+    return isNaN(v) ? 18 : v;
+}
+function Hnum(p) {
+    if (!p) return DEFAULT_ROW_H;
+    var v = parseFloat('' + p.Value);
+    return isNaN(v) ? DEFAULT_ROW_H : v;
+}
+
+// ================= [3] УТИЛИТЫ =================
+function normPath(p) {
+    p = ('' + p).trim().replace(/\//g, '\\');
+    if (p.length > 3 && p.charAt(p.length - 1) === '\\') p = p.substring(0, p.length - 1);
+    return p;
+}
+
+function baseName(file) { return file.substring(file.lastIndexOf('\\') + 1); }
+
+function pad2(n) { return (n < 10 ? '0' : '') + n; }
+
+function stripNum(nm) {
+    var m = ('' + nm).match(/^\s*\d+\s*.\s*/);
+    return m ? ('' + nm).substring(m[0].length) : '' + nm;
+}
+
+var FS_LAST_ERROR = '';
+function folderExists(dir) {
+    FS_LAST_ERROR = '';
+    try { return fs.existsSync(dir); } catch (e) { FS_LAST_ERROR = 'existsSync: ' + e; return null; }
+}
+
+function checkFolder(path, label, lines) {
+    path = normPath(path || '');
+    if (!path) { lines.push(label + ': путь НЕ задан'); return false; }
+    var ok = folderExists(path);
+    if (ok === true)  { lines.push(label + ': ок — ' + path); return true; }
+    if (ok === false) { lines.push(label + ': папка НЕ найдена — ' + path); return false; }
+    return true;
+}
+
+function listFiles(dir) {
+    var names = [];
+    try {
+        var arr = fs.readdirSync(dir);
+        for (var i = 0; i < arr.length; i++) names.push('' + arr[i]);
+        names.sort();
+    } catch (e) {}
+    return names;
+}
+
+function findFragmentFile(dir, targetName, excl) {
+    var names = listFiles(normPath(dir));
+    if (names.length === 0) return null;
+    var t = ('' + targetName).toLowerCase();
+    var ex = [];
+    if (excl) for (var x = 0; x < excl.length; x++) ex.push(('' + excl[x]).toLowerCase());
+    var exact = null, partial = null;
+    for (var i = 0; i < names.length; i++) {
+        var n = names[i];
+        var dot = n.lastIndexOf('.');
+        var base = (dot > 0) ? n.substring(0, dot) : n;
+        var bl = base.toLowerCase();
+        var skip = false;
+        for (var e = 0; e < ex.length; e++) if (bl.indexOf(ex[e]) >= 0) { skip = true; break; }
+        if (skip) continue;
+        if (bl === t) { exact = normPath(dir) + '\\' + n; break; }
+        if (!partial && bl.indexOf(t) >= 0) partial = normPath(dir) + '\\' + n;
+    }
+    return exact || partial || null;
+}
+
+function nmOf(o) { try { return '' + o.Name; } catch (e) { return '?'; } }
+function lowOf(o) { return nmOf(o).toLowerCase(); }
+function r1(n) { return Math.round(n * 10) / 10; }
+function emsg(e) { return e && e.message ? e.message : '' + e; }
+
+function boxOf(o) {
+    var a = o.GabMin, b = o.GabMax;
+    return {
+        min: { x: Math.min(a.x, b.x), y: Math.min(a.y, b.y), z: Math.min(a.z, b.z) },
+        max: { x: Math.max(a.x, b.x), y: Math.max(a.y, b.y), z: Math.max(a.z, b.z) }
+    };
+}
+
+function mergeBox(r, b) {
+    if (!r) return { min: { x: b.min.x, y: b.min.y, z: b.min.z }, max: { x: b.max.x, y: b.max.y, z: b.max.z } };
+    r.min.x = Math.min(r.min.x, b.min.x); r.min.y = Math.min(r.min.y, b.min.y); r.min.z = Math.min(r.min.z, b.min.z);
+    r.max.x = Math.max(r.max.x, b.max.x); r.max.y = Math.max(r.max.y, b.max.y); r.max.z = Math.max(r.max.z, b.max.z);
+    return r;
+}
+
+function isFrameObj(o) { try { return lowOf(o).indexOf('габаритн') >= 0; } catch (e) { return false; } }
+
+function childrenOf(obj) {
+    var list = [];
+    try {
+        if (obj.Count && obj.Count > 0) for (var i = 0; i < obj.Count; i++) {
+            try { var ch = obj.Objects[i]; if (ch) list.push(ch); } catch (e) {}
+        }
+    } catch (e) {}
+    return list;
+}
+
+function topBoxOf(o) {
+    var kids = childrenOf(o);
+    var frame = null;
+    for (var i = 0; i < kids.length; i++) { if (isFrameObj(kids[i])) { frame = kids[i]; break; } }
+    if (frame) return boxOf(frame);
+    if (isFrameObj(o)) return boxOf(o);
+    if (kids.length > 0) {
+        var r = null;
+        for (var j = 0; j < kids.length; j++) { try { r = mergeBox(r, boxOf(kids[j])); } catch (e2) {} }
+        if (r) return r;
+    }
+    return boxOf(o);
+}
+
+function measAll(objs) {
+    var r = null;
+    for (var i = 0; i < objs.length; i++) { try { r = mergeBox(r, topBoxOf(objs[i])); } catch (e) {} }
+    return r;
+}
+
+function axMin(box, axis) { return (axis === 'X') ? box.min.x : box.min.z; }
+function axMax(box, axis) { return (axis === 'X') ? box.max.x : box.max.z; }
+function axSpan(box, axis) { return axMax(box, axis) - axMin(box, axis); }
+function boxHeight(b) { return b ? (b.max.y - b.min.y) : -1; }
+
+function sceneBounds() {
+    try {
+        var a = Model.GMin, b = Model.GMax;
+        if (a && b) return {
+            min: { x: Math.min(a.x, b.x), y: Math.min(a.y, b.y), z: Math.min(a.z, b.z) },
+            max: { x: Math.max(a.x, b.x), y: Math.max(a.y, b.y), z: Math.max(a.z, b.z) }
+        };
+    } catch (e) {}
+    var tops = childrenOf(Model);
+    var r = null;
+    for (var i = 0; i < tops.length; i++) { try { r = mergeBox(r, topBoxOf(tops[i])); } catch (e2) {} }
+    return r;
+}
+
+// ================= [4] ЗАГРУЗКА, СДВИГИ, ПОСТАНОВКА =================
+function shiftAll(objs, dx, dy, dz) {
+    var failed = [], okCount = 0;
+    for (var i = 0; i < objs.length; i++) {
+        var done = false;
+        try {
+            Undo.RecursiveChanging(objs[i]);
+            objs[i].PositionX += dx; objs[i].PositionY += dy; objs[i].PositionZ += dz;
+            done = true;
+        } catch (e1) {
+            try { objs[i].Move(dx, dy, dz); done = true; } catch (e3) {}
+        }
+        if (done) okCount++; else failed.push(nmOf(objs[i]));
+    }
+    return { okCount: okCount, failed: failed };
+}
+
+function shiftBox(box, dx, dy, dz) {
+    return {
+        min: { x: box.min.x + dx, y: box.min.y + dy, z: box.min.z + dz },
+        max: { x: box.max.x + dx, y: box.max.y + dy, z: box.max.z + dz }
+    };
+}
+
+// ================= [4a] МОНТАЖ (одна хост-панель на весь скрипт) =================
+function createHostPanel() {
+    try { Undo.Changing(Model); } catch(eU) {}
+    var host = null;
+    try {
+        host = AddFrontPanel(100, 100);
+        host.Name = "Host_Panel_For_All";
+        host.Build();
+        Action.Commit();
+    } catch (e) {
+        throw new Error('Не удалось создать хост-панель: ' + emsg(e));
+    }
+    return host;
+}
+
+function deleteHostPanel() {
+    try {
+        for (var i = 0; i < Model.Count; i++) {
+            if (Model.Objects[i].Name === "Host_Panel_For_All") {
+                DeleteObject(Model.Objects[i]);
+                Action.Commit();
+                break;
+            }
+        }
+    } catch (e) {}
+}
+
+function mountFragment(file, host, lines) {
+    try { Undo.Changing(Model); } catch (eU) {}
+    var countBefore = 0;
+    try { countBefore = Model.Count; } catch (e) {}
+
+    var furn = null;
+    try { furn = OpenFurniture(file); } catch (e1) {
+        throw new Error('OpenFurniture отказ: ' + file);
+    }
+
+    try { furn.Mount1(host, 0, 0, 0, 0); } catch (e2) {
+        throw new Error('Mount1 отказ: ' + file);
+    }
+    Action.Commit();
+
+    // Поиск новенького С КОНЦА модели
+    var added = [];
+    try {
+        for (var i = Model.Count - 1; i >= countBefore; i--) {
+            added.unshift(Model.Objects[i]);
+        }
+    } catch (e) {}
+
+    if (added.length === 0) throw new Error('Mount1 не добавил объект: ' + file);
+
+    // Перемещение на верхний уровень если нужно
+    for (var i = 0; i < added.length; i++) {
+        var isTop = false;
+        try { isTop = (added[i].Owner === Model); } catch (eO) {}
+        if (!isTop) {
+            try {
+                Undo.RecursiveChanging(added[i]);
+                added[i].ReTransform(added[i].Owner, Model);
+            } catch (eR) {
+                try {
+                    Undo.RecursiveChanging(added[i]);
+                    added[i].Owner = Model;
+                } catch (eR2) {}
+            }
+        }
+    }
+
+    return added;
+}
+
+function rotateFragment(added, deg, lines) {
+    var done = 0, failed = 0;
+    for (var i = 0; i < added.length; i++) {
+        var ok = false;
+        try {
+            Undo.RecursiveChanging(added[i]);
+            added[i].RotateY(deg);
+            Action.Commit();
+            ok = true;
+        } catch (e1) {}
+        if (!ok) {
+            try {
+                Undo.RecursiveChanging(added[i]);
+                added[i].Rotate(deg, Axis_Y);
+                Action.Commit();
+                ok = true;
+            } catch (e2) {}
+        }
+        if (ok) done++; else failed++;
+    }
+    return done;
+}
+
+function placeFragment(added, targetBox, refBox, rowAxis, lines) {
+    var box = measAll(added);
+    if (!box) throw new Error('Нет габаритов для позиционирования');
+
+    var dx = 0, dy = 0, dz = 0;
+
+    if (rowAxis === 'X') {
+    dx = targetBox.min.x - box.min.x;
+    dy = (refBox ? refBox.min.y : 0) - box.min.y;
+    dz = (refBox ? refBox.min.z : 0) - box.min.z;
+} else {
+    dz = targetBox.min.z - box.min.z;
+    dy = (refBox ? refBox.min.y : 0) - box.min.y;
+    dx = (refBox ? refBox.min.x : 0) - box.min.x;
+}
+    var res = shiftAll(added, dx, dy, dz);
+    if (res.okCount === 0) throw new Error('Сдвинуть не удалось');
+
+    Action.Commit();
+
+    return shiftBox(box, dx, dy, dz);
+}
+
+// ================= [4b] РАСТЯЖЕНИЕ =================
+function localDirAxis(obj, worldAxis) {
+    var wx = (worldAxis === 'X') ? 1 : 0;
+    var wz = (worldAxis === 'Z') ? 1 : 0;
+    var p1 = null, p2 = null;
+    try { p1 = obj.ToObject(NewVector(0, 0, 0)); } catch (e) {}
+    try { p2 = obj.ToObject(NewVector(wx, 0, wz)); } catch (e2) {}
+    if (!p1 || !p2) return null;
+    var dx = p2.x - p1.x, dy = p2.y - p1.y, dz = p2.z - p1.z;
+    var ax = Math.abs(dx), ay = Math.abs(dy), az = Math.abs(dz);
+    if (ax >= ay && ax >= az) return 'X';
+    if (az >= ay && az >= ax) return 'Z';
+    return null;
+}
+
+function localAxesOf(obj, rowAxis, depthAxis) {
+    var row = localDirAxis(obj, rowAxis);
+    var depth = localDirAxis(obj, depthAxis);
+    if (!row) return null;
+    return { row: row, depth: depth || (row === 'X' ? 'Z' : 'X') };
+}
+
+function stretchVecObj(o, w, dep, hWorld, rowAxis, depthAxis) {
+    var vy = (hWorld > 0.5) ? hWorld : 0;
+    var la = localAxesOf(o, rowAxis, depthAxis);
+    var vx = 0, vz = 0;
+    if (!la) {
+        if (rowAxis === 'X') vx = w; else vz = w;
+        if (depthAxis === 'X') vx = dep; else vz = dep;
+        return { v: NewVector(vx, vy, vz), localRow: null, localDepth: null };
+    }
+    if (la.row === 'X') vx = w; else if (la.row === 'Z') vz = w;
+    if (la.depth === 'X') vx = dep; else if (la.depth === 'Z') vz = dep;
+    return { v: NewVector(vx, vy, vz), localRow: la.row, localDepth: la.depth };
+}
+
+function stretchFragment(added, targetW, rowAxis, lines) {
+    targetW = Math.round(targetW);
+    var out = { ok: false, width: -1 };
+    var depthAxis = (rowAxis === 'X') ? 'Z' : 'X';
+    var before = measAll(added);
+    if (!before) return out;
+
+    if (added.length === 1) {
+        var dep = axSpan(before, depthAxis);
+        var h = boxHeight(before);
+        var sv = stretchVecObj(added[0], targetW, dep, h, rowAxis, depthAxis);
+
+        try { Undo.RecursiveChanging(added[0]); } catch (eU) {}
+        var done = false;
+        try { added[0].ElasticResize(sv.v); done = true; } catch (e3) { done = false; }
+
+        if (done) {
+            var b1 = measAll(added);
+            var w1 = axSpan(b1, rowAxis);
+            if (w1 > 0 && Math.abs(w1 - targetW) <= 2) {
+                out.ok = true;
+                out.width = w1;
+            }
+        } else {
+            try {
+                added[0].Resize(sv.v);
+                var b2 = measAll(added);
+                var w2 = axSpan(b2, rowAxis);
+                if (w2 > 0 && Math.abs(w2 - targetW) <= 2) {
+                    out.ok = true;
+                    out.width = w2;
+                }
+            } catch (e4) {}
+        }
+    }
+
+    return out;
+}
+
+function stretchRowHeight(added, targetH, lines) {
+    var out = { ok: false, before: -1, after: -1 };
+    if (!added || added.length === 0) return out;
+    targetH = Math.round(targetH);
+    if (targetH < 10) return out;
+
+    var before = measAll(added);
+    if (!before) return out;
+    var curH = boxHeight(before);
+    out.before = curH;
+    if (curH <= 0) return out;
+    if (Math.abs(curH - targetH) <= 2) { out.ok = true; out.after = curH; return out; }
+
+    var sv = stretchVecObj(added[0], 0, 0, targetH, 'X', 'Z');
+    try { Undo.RecursiveChanging(added[0]); } catch (eU) {}
+    var done = false;
+    try { added[0].ElasticResize(sv.v); done = true; } catch (e1) { done = false; }
+    if (!done) { try { added[0].Resize(sv.v); done = true; } catch (e2) {} }
+    if (!done) return out;
+
+    var after = measAll(added);
+    if (!after) return out;
+
+    // Корректировка позиции если сдвинулась
+    if (Math.abs(after.min.y - before.min.y) > 0.5) {
+        shiftAll(added, 0, before.min.y - after.min.y, 0);
+        after = measAll(added) || after;
+    }
+
+    out.after = boxHeight(after);
+    out.ok = (out.after > 0 && Math.abs(out.after - targetH) <= 2);
+    return out;
+}
+
+function stretchSinkAlong(sinkAdded, sinkBox, delta, rowAxis, lines) {
+    if (Math.abs(delta) < 2) return true;
+    var depthAxis = (rowAxis === 'X') ? 'Z' : 'X';
+    var spanRow = axSpan(sinkBox, rowAxis);
+    var spanDep = axSpan(sinkBox, depthAxis);
+    if (spanRow <= spanDep) { lines.push('   мойка не вытянута вдоль ' + rowAxis); return false; }
+
+    var targetW = Math.round(spanRow + delta);
+    if (targetW < MIN_TABLE_W || targetW > MAX_SINK_W) {
+        lines.push('   мойка: целевая ширина ' + targetW + ' вне пределов');
+        return false;
+    }
+
+    var h = boxHeight(sinkBox);
+    var sv = stretchVecObj(sinkAdded[0], targetW, spanDep, h, rowAxis, depthAxis);
+    try { Undo.RecursiveChanging(sinkAdded[0]); } catch (eU) {}
+    var ok = false;
+    try { sinkAdded[0].ElasticResize(sv.v); ok = true; } catch (e1) {}
+    if (!ok) { try { sinkAdded[0].Resize(sv.v); ok = true; } catch (e2) {} }
+    if (!ok) { lines.push('   мойка: отказ растяжения'); return false; }
+
+    var newBox = measAll(sinkAdded);
+    lines.push('   мойка растянута: ' + r1(spanRow) + ' -> ' + r1(newBox ? axSpan(newBox, rowAxis) : -1));
+    return true;
+}
+
+// ================= [NEW] ЛОГИКА РАССТАНОВКИ СТОЛОВ =================
+
+function calcUniformity(widths) {
+    if (widths.length === 0) return 0;
+    var min = widths[0], max = widths[0];
+    for (var i = 1; i < widths.length; i++) {
+        if (widths[i] < min) min = widths[i];
+        if (widths[i] > max) max = widths[i];
+    }
+    return max - min;
+}
+
+function tablesForRestNew(rest, allowStretch) {
+    if (allowStretch === undefined) allowStretch = true;
+    rest = Math.round(rest);
+
+
+    if (rest <= ONE_TABLE_MAX) {
+        return { widths: [Math.max(MIN_TABLE_W, rest)], needsSinkStretch: false, stretchAmount: 0 };
+    }
+
+    var resultA = null;
+    var countA = Math.floor(rest / STANDARD_W);
+    var remainderA = rest - countA * STANDARD_W;
+
+    if (remainderA === 0 && countA > 0) {
+        var widthsA = [];
+        for (var i = 0; i < countA; i++) widthsA.push(STANDARD_W);
+        resultA = { widths: widthsA, needsSinkStretch: false, stretchAmount: 0, uniformity: 0 };
+    } else if (countA > 0 && remainderA > 0) {
+        var neededStretch = STANDARD_W - remainderA;
+        var newRest = rest + neededStretch;
+        var newCount = Math.floor(newRest / STANDARD_W);
+        var newRemainder = newRest - newCount * STANDARD_W;
+
+        if (allowStretch && newRemainder === 0 && newCount > 0 && newRest <= MAX_SINK_W) {
+            var widthsA2 = [];
+            for (var j = 0; j < newCount; j++) widthsA2.push(STANDARD_W);
+            resultA = { widths: widthsA2, needsSinkStretch: true, stretchAmount: neededStretch, uniformity: 0 };
+        }
+    }
+
+    var resultB = null;
+    var countB = Math.ceil(rest / MAX_UNIFORM_W);
+    var widthB = Math.floor(rest / countB);
+
+    if (widthB >= MIN_TABLE_W) {
+        var widthsB = [];
+        for (var k = 0; k < countB; k++) widthsB.push(widthB);
+
+        var totalAssigned = widthB * countB;
+        var leftover = rest - totalAssigned;
+
+        if (leftover > 0) {
+            var extraPerTable = Math.floor(leftover / countB);
+            var finalLeftover = leftover % countB;
+            for (var m = 0; m < countB; m++) {
+                widthsB[m] += extraPerTable;
+                if (m < finalLeftover) widthsB[m] += 1;
+            }
+        }
+
+        resultB = { widths: widthsB, needsSinkStretch: false, stretchAmount: 0, uniformity: calcUniformity(widthsB) };
+    }
+
+    if (resultA && resultB) {
+        if (resultA.uniformity < resultB.uniformity ||
+            (resultA.uniformity === resultB.uniformity && resultA.uniformity === 0)) {
+            return resultA;
+        } else {
+            return resultB;
+        }
+    } else if (resultA) {
+        return resultA;
+    } else if (resultB) {
+        return resultB;
+    } else {
+        return { widths: [Math.max(MIN_TABLE_W, rest)], needsSinkStretch: false, stretchAmount: 0 };
+    }
+}
+
+function planWithOven(R, hasTerminals) {
+    R = Math.round(R);
+    if (R < OVEN_W + MIN_TABLE_W) {
+        return { plan: [{ name: FRAG_OVEN, w: OVEN_W, stretch: false, label: 'духовка' }], bestVariant: 'none' };
+    }
+
+    var remainingSpace = R - OVEN_W;
+
+    // Вариант А: Духовка посередине
+    var halfSpace = Math.floor(remainingSpace / 2);
+    var leftSpaceA = halfSpace;
+    var rightSpaceA = remainingSpace - halfSpace;
+
+        var tablesLeftA = tablesForRestNew(leftSpaceA, false);
+    var tablesRightA = tablesForRestNew(rightSpaceA, false);
+
+    var allWidthsA = tablesLeftA.widths.concat(tablesRightA.widths);
+    var uniformityA = calcUniformity(allWidthsA);
+
+    var planA = [];
+    for (var i = 0; i < tablesLeftA.widths.length; i++) {
+        planA.push({ name: pTableName.Value, w: tablesLeftA.widths[i], stretch: true, label: 'стол левый ' + (i+1) });
+    }
+    planA.push({ name: FRAG_OVEN, w: OVEN_W, stretch: false, label: 'духовка (центр)' });
+    for (var j = 0; j < tablesRightA.widths.length; j++) {
+        planA.push({ name: pTableName.Value, w: tablesRightA.widths[j], stretch: true, label: 'стол правый ' + (j+1) });
+    }
+
+    // Вариант Б: Духовка на 2/3 от мойки
+    var distFromSink = Math.floor(remainingSpace * 2 / 3);
+    var distFromFarEdge = remainingSpace - distFromSink;
+
+    if (distFromFarEdge >= MIN_TABLE_W && distFromSink >= MIN_TABLE_W) {
+                var tablesLeftB = tablesForRestNew(distFromFarEdge, false);
+        var tablesRightB = tablesForRestNew(distFromSink, false);
+
+        var allWidthsB = tablesLeftB.widths.concat(tablesRightB.widths);
+        var uniformityB = calcUniformity(allWidthsB);
+
+        var planB = [];
+        for (var k = 0; k < tablesLeftB.widths.length; k++) {
+            planB.push({ name: pTableName.Value, w: tablesLeftB.widths[k], stretch: true, label: 'стол левый ' + (k+1) });
+        }
+        planB.push({ name: FRAG_OVEN, w: OVEN_W, stretch: false, label: 'духовка (2/3)' });
+        for (var l = 0; l < tablesRightB.widths.length; l++) {
+            planB.push({ name: pTableName.Value, w: tablesRightB.widths[l], stretch: true, label: 'стол правый ' + (l+1) });
+        }
+
+        if (uniformityA <= uniformityB) {
+            return { plan: planA, bestVariant: 'center' };
+        } else {
+            return { plan: planB, bestVariant: 'two_thirds' };
+        }
+    } else {
+        return { plan: planA, bestVariant: 'center' };
+    }
+}
+
+// ================= [5] ПОСТРОЕНИЕ ОДНОГО РЯДА =================
+function buildRow(rowAxis, cfg, useFridge, usePenal, useOven, host, sinkAdded, sinkBox, d0row, inset, rowH, needStretchY, lines, placed) {
+    var depthAxis = (rowAxis === 'X') ? 'Z' : 'X';
+    var rowAdded = [];
+
+
+    lines.push('');
+    lines.push('=== РЯД ПО ' + rowAxis + ', разворот ' + cfg.rot + ' ===');
+
+     var sb = sceneBounds();
+    if (!sb) throw new Error('Габаритная рамка не определяется.');
+    var limit = axMax(sb, rowAxis);
+    if (inset > 0) {
+        limit = limit - inset;
+        lines.push('Резерв под заглушку: ' + r1(inset) + ' мм');
+    }
+    var cursorEnd = limit;
+    var sinkEdge = axMax(sinkBox, rowAxis);
+    // Место под блок = от края мойки до курсора (ДО терминалов, только для лога)
+    var R = cursorEnd - sinkEdge;
+    lines.push('Граница ряда: ' + r1(limit) + ', край мойки: ' + r1(sinkEdge) + ', место: ' + r1(R) + ' мм');
+
+// Место под блок = от края мойки до курсора
+var R = cursorEnd - sinkEdge;
+lines.push('Граница ряда: ' + r1(limit) + ', край мойки: ' + r1(sinkEdge) + ', место: ' + r1(R) + ' мм');
+
+    function placeTerm(termName, label, isFridge) {
+        var f = findFragmentFile(pDirLow.Value, termName, []);
+        if (!f) { lines.push('Терминал «' + termName + '» не найден.'); return false; }
+
+        var a = mountFragment(f, host, lines);
+        rotateFragment(a, cfg.rot, lines);
+
+        if (termName === FRAG_PENAL) {
+            // Растяжка пенала по высоте
+            var sb2 = sceneBounds();
+            if (sb2) {
+                var targetTopY = sb2.max.y - 10;
+                var before = measAll(a);
+                if (before) {
+                    var currentH = boxHeight(before);
+                    var deltaY = targetTopY - before.max.y;
+                    if (Math.abs(deltaY) >= 2) {
+                        var newH = Math.round(currentH + deltaY);
+                        if (newH >= 10) {
+                                                        var sv = stretchVecObj(a[0], 0, 0, newH, 'X', 'Z');
+                            try { Undo.RecursiveChanging(a[0]); } catch (eU) {}
+                            try { a[0].ElasticResize(sv.v); } catch (e1) { try { a[0].Resize(sv.v); } catch (e2) {} }
+                            try { Action.Commit(); } catch (eC) {}
+
+                        }
+                    }
+                }
+            }
+        }
+
+        var b = measAll(a);
+        var tw = axSpan(b, rowAxis);
+
+        // Позиционирование
+        var targetBox = { min: {}, max: {} };
+        if (rowAxis === 'X') {
+            targetBox.min.x = cursorEnd - tw;
+            targetBox.max.x = cursorEnd;
+        } else {
+            targetBox.min.z = cursorEnd - tw;
+            targetBox.max.z = cursorEnd;
+        }
+
+        var newBox = placeFragment(a, targetBox, sinkBox, rowAxis, lines);
+        cursorEnd = cursorEnd - tw;
+        rowAdded = rowAdded.concat(a);
+
+        if (!isFridge) placed.push({ added: a, box: newBox, isFridge: false, rowAxis: rowAxis });
+        lines.push(label + ': ширина ' + r1(tw) + ', занял [' + r1(cursorEnd) + '..' + r1(cursorEnd + tw) + ']');
+        return true;
+    }
+
+        var termFail = false;
+    if (useFridge) { if (!placeTerm(FRAG_FRIDGE, 'холодильник', true)) termFail = true; }
+    if (usePenal && !termFail) { if (!placeTerm(FRAG_PENAL, 'пенал', false)) termFail = true; }
+    if (termFail) return { added: rowAdded, gap: 0, gapTxt: 'НЕТ ФРАГМЕНТА' };
+
+    // ПЕРЕСЧЁТ места после терминалов: курсор уже сдвинут, R должен следовать за ним
+    R = cursorEnd - sinkEdge;
+    lines.push('Место после терминалов: ' + r1(R) + ' мм');
+
+    if (R < MIN_TABLE_W) {
+
+        lines.push('Место < ' + MIN_TABLE_W + ' — ряд не заполняю.');
+        return { added: rowAdded, gap: R, gapTxt: (R >= -1 ? 'ок' : 'НАЕЗД') };
+    }
+
+        var hasTerm = useFridge || usePenal;
+    // Духовке нужно её место + минимум по столу с обеих сторон (планWithOven делит остаток пополам)
+    var useOvenRow = useOven && R >= OVEN_W + 2 * MIN_TABLE_W;
+
+    var R2 = useOvenRow ? Math.floor(R - OVEN_W) : Math.floor(R);
+    var plan = [];
+
+    if (!useOvenRow) {
+        var tablePlan = tablesForRestNew(R2);
+
+        if (tablePlan.needsSinkStretch && tablePlan.stretchAmount > 0) {
+            lines.push('Подтяжка мойки: +' + r1(tablePlan.stretchAmount) + ' мм');
+            var okS = stretchSinkAlong(sinkAdded, sinkBox, tablePlan.stretchAmount, rowAxis, lines);
+            if (okS) {
+                var nb = measAll(sinkAdded);
+                if (nb) {
+                    sinkBox.min.x = nb.min.x; sinkBox.min.y = nb.min.y; sinkBox.min.z = nb.min.z;
+                    sinkBox.max.x = nb.max.x; sinkBox.max.y = nb.max.y; sinkBox.max.z = nb.max.z;
+                }
+                for (var qi = 0; qi < placed.length; qi++) { if (placed[qi].isSink) { placed[qi].box = sinkBox; break; } }
+                sinkEdge = axMax(sinkBox, rowAxis);
+                R = cursorEnd - sinkEdge;
+                lines.push('Новое место: ' + r1(R) + ' мм');
+            }
+        }
+
+        for (var i0 = 0; i0 < tablePlan.widths.length; i0++) {
+            plan.push({ name: pTableName.Value, w: tablePlan.widths[i0], stretch: true, label: 'стол ' + (i0 + 1) });
+        }
+
+    } else {
+        var ovenPlan = planWithOven(R, hasTerm);
+        plan = ovenPlan.plan;
+        lines.push('Духовка: ' + ovenPlan.bestVariant);
+    }
+
+    var lastStretchIdx = -1;
+    for (var q = plan.length - 1; q >= 0; q--) if (plan[q].stretch) { lastStretchIdx = q; break; }
+
+    var cursor = cursorEnd;
+    for (var p = 0; p < plan.length; p++) {
+        var item = plan[p];
+        var isLastStretch = (p === lastStretchIdx);
+
+                var excl = ['мойка'];
+        if (item.name === pTableName.Value) excl = ['мойка', 'духовку'];
+
+        var file = findFragmentFile(pDirLow.Value, item.name, excl);
+        if (!file) { lines.push('Фрагмент «' + item.name + '» не найден.'); continue; }
+
+        STRETCH_AXIS = rowAxis;
+        var added = mountFragment(file, host, lines);
+
+        rotateFragment(added, cfg.rot, lines);
+
+                if (needStretchY) {
+            var rY = stretchRowHeight(added, rowH, lines);
+            if (rY.ok) lines.push('   ' + item.label + ' по Y: ' + r1(rY.before) + ' -> ' + r1(rY.after));
+        }
+
+
+        var box = measAll(added);
+                if (item.stretch) {
+            var target = isLastStretch ? Math.round(cursor - sinkEdge) : Math.round(item.w);
+            if (isLastStretch && target < MIN_TABLE_W) {
+                // План не сошёлся: до мойки меньше минимума — не тянем и не прижимаем
+                lines.push('   ' + item.label + ': до мойки всего ' + r1(target) + ' мм — ставлю от курсора без растяжки');
+                isLastStretch = false;
+                target = Math.round(item.w);
+            }
+            var res = stretchFragment(added, target, rowAxis, lines);
+            box = measAll(added);
+        }
+
+
+        var w = axSpan(box, rowAxis);
+
+        // Позиционирование
+        var targetBox = { min: {}, max: {} };
+        if (isLastStretch) {
+            // Последний растягиваемый стол прижимаем к мойке
+            if (rowAxis === 'X') {
+                targetBox.min.x = sinkEdge;
+                targetBox.max.x = sinkEdge + w;
+            } else {
+                targetBox.min.z = sinkEdge;
+                targetBox.max.z = sinkEdge + w;
+            }
+        } else {
+            // Остальные ставим от курсора
+            if (rowAxis === 'X') {
+                targetBox.min.x = cursor - w;
+                targetBox.max.x = cursor;
+            } else {
+                targetBox.min.z = cursor - w;
+                targetBox.max.z = cursor;
+            }
+        }
+
+        var newBox = placeFragment(added, targetBox, sinkBox, rowAxis, lines);
+        rowAdded = rowAdded.concat(added);
+        placed.push({ added: added, box: newBox, isFridge: false, rowAxis: rowAxis });
+
+        lines.push(item.label + ': ширина ' + r1(w) + ', занял [' + r1(axMin(newBox, rowAxis)) + '..' + r1(axMax(newBox, rowAxis)) + ']');
+        cursor = cursor - w;
+    }
+
+    var gapFinal = cursor - sinkEdge;
+    var gapTxt = '';
+    if (Math.abs(gapFinal) <= 2) {
+        gapTxt = 'ок';
+    } else if (gapFinal > 0 && gapFinal < MIN_GAP_SINK) {
+        lines.push('Остаток ' + r1(gapFinal) + ' — тяну мойку');
+        var okS = stretchSinkAlong(sinkAdded, sinkBox, gapFinal, rowAxis, lines);
+        if (okS) {
+            var nb = measAll(sinkAdded);
+            if (nb) {
+                sinkBox.min.x = nb.min.x; sinkBox.min.y = nb.min.y; sinkBox.min.z = nb.min.z;
+                sinkBox.max.x = nb.max.x; sinkBox.max.y = nb.max.y; sinkBox.max.z = nb.max.z;
+            }
+            for (var qi = 0; qi < placed.length; qi++) { if (placed[qi].isSink) { placed[qi].box = sinkBox; break; } }
+            gapFinal = 0;
+            gapTxt = 'ок';
+        } else {
+            gapTxt = 'НЕДОБОР';
+        }
+    } else if (gapFinal > 0) {
+        gapTxt = 'НЕДОБОР';
+    } else {
+        gapTxt = 'НАЕЗД';
+    }
+
+    return { added: rowAdded, gap: gapFinal, gapTxt: gapTxt };
+}
+
+function addPlugToRow(rowAxis, cfg, fragName, host, sinkAdded, sinkBox, d0row, lines, placed) {
+       var depthAxis = (rowAxis === 'X') ? 'Z' : 'X';
+    STRETCH_AXIS = rowAxis;
+
+    lines.push('');
+    lines.push('=== ЗАГЛУШКА В РЯДУ ' + rowAxis + ': «' + fragName + '» ===');
+
+    var file = findFragmentFile(pDirPlug.Value, fragName, ['мойка']);
+    if (!file) { lines.push('Заглушка не найдена.'); return; }
+
+    // Ищем соседа
+    var neighbor = null, neighborMax = -1e18;
+    for (var i = 0; i < placed.length; i++) {
+        var it = placed[i];
+        if (it.rowAxis !== rowAxis || it.isFridge || it.isSink || it.isPlug) continue;
+        var mx = axMax(it.box, rowAxis);
+        if (mx > neighborMax) { neighborMax = mx; neighbor = it; }
+    }
+
+    if (!neighbor) { lines.push('Заглушка: нет соседа.'); return; }
+
+    var nb = neighbor.box;
+    var added = mountFragment(file, host, lines);
+    rotateFragment(added, cfg.rot, lines);
+
+    var box = measAll(added);
+    if (!box) return;
+
+    // Растяжка заглушки
+    var targetH = Math.round(boxHeight(nb));
+    var targetDep = Math.round(axSpan(nb, depthAxis) + 16);
+    var curRowSpan = axSpan(box, rowAxis);
+    var sv = stretchVecObj(added[0], curRowSpan, targetDep, targetH, rowAxis, depthAxis);
+    try { Undo.RecursiveChanging(added[0]); } catch (eU) {}
+    try { added[0].ElasticResize(sv.v); } catch (e1) { try { added[0].Resize(sv.v); } catch (e2) {} }
+
+    box = measAll(added);
+
+    // Позиционирование
+    var targetBox = { min: {}, max: {} };
+    if (rowAxis === 'X') {
+        targetBox.min.x = nb.max.x;
+        targetBox.max.x = nb.max.x + axSpan(box, rowAxis);
+    } else {
+        targetBox.min.z = nb.max.z;
+        targetBox.max.z = nb.max.z + axSpan(box, rowAxis);
+    }
+
+    var newBox = placeFragment(added, targetBox, nb, rowAxis, lines);
+    placed.push({ added: added, box: newBox, isFridge: false, rowAxis: rowAxis, isPlug: true });
+
+    lines.push('Заглушка: ' + rowAxis + '[' + r1(axMin(newBox, rowAxis)) + '..' + r1(axMax(newBox, rowAxis)) + ']');
+}
+
+function numberBlocks(placed, lines) {
+    var zItems = [], xItems = [], sink = null;
+    for (var i = 0; i < placed.length; i++) {
+        var it = placed[i];
+        if (it.isFridge || it.isPlug) continue;
+        if (it.isSink) { sink = it; continue; }
+        if (it.rowAxis === 'Z') zItems.push(it); else xItems.push(it);
+    }
+
+    if (zItems.length === 0 && xItems.length === 0 && !sink) { lines.push('Блоков для нумерации нет.'); return; }
+
+    var sinkZc = sink ? (sink.box.min.z + sink.box.max.z) / 2 : 0;
+    var sinkXc = sink ? (sink.box.min.x + sink.box.max.x) / 2 : 0;
+
+    var dirZ = 0;
+    for (var q = 0; q < zItems.length; q++) dirZ += ((zItems[q].box.min.z + zItems[q].box.max.z)/2 > sinkZc) ? 1 : -1;
+    if (dirZ > 0) zItems.sort(function (a, b) { return (b.box.min.z + b.box.max.z) - (a.box.min.z + a.box.max.z); });
+    else if (dirZ < 0) zItems.sort(function (a, b) { return (a.box.min.z + a.box.max.z) - (b.box.min.z + b.box.max.z); });
+
+    var dirX = 0;
+    for (var w = 0; w < xItems.length; w++) dirX += ((xItems[w].box.min.x + xItems[w].box.max.x)/2 > sinkXc) ? 1 : -1;
+    if (dirX >= 0) xItems.sort(function (a, b) { return (b.box.min.x + b.box.max.x) - (a.box.min.x + a.box.max.x); });
+    else xItems.sort(function (a, b) { return (a.box.min.x + a.box.max.x) - (b.box.min.x + b.box.max.x); });
+
+    var items = [];
+    for (var zi = 0; zi < zItems.length; zi++) items.push(zItems[zi]);
+    if (sink) items.push(sink);
+    for (var xi = 0; xi < xItems.length; xi++) items.push(xItems[xi]);
+
+    var renamed = 0, failed = 0;
+    for (var n = 0; n < items.length; n++) {
+        if (!items[n].added || items[n].added.length === 0) { failed++; continue; }
+        var target = items[n].added[0];
+        var clean = stripNum(nmOf(target));
+        var newName = pad2(n + 1) + '.' + clean;
+        var ok = false;
+        try {
+            Undo.RecursiveChanging(target);
+            target.Name = newName;
+            ok = true;
+        } catch (e1) {}
+        if (ok) { renamed++; lines.push('нумерация: "' + newName + '"'); }
+        else { failed++; }
+    }
+
+    lines.push('Нумерация: переименовано ' + renamed + (failed ? ', не удалось: ' + failed : ''));
+}
+
+// ================= [6] КНОПКИ =================
+pBtnCheck.OnClick = function () {
+    var lines = [];
+    var okLow  = checkFolder(pDirLow.Value,  'Гола низ',  lines);
+    var okHigh = checkFolder(pDirHigh.Value, 'Гола верх', lines);
+    var okPlug = checkFolder(pDirPlug.Value, 'Заглушка',  lines);
+    if (okLow && okHigh && okPlug) lines.push('Все пути на месте.');
+    alert(lines.join('\n'));
+};
+
+pBtnRun.OnClick = function () {
+    Action.AsyncExec(function () {
+        var host = null;
+        try {
+            var lines = [];
+            var cornerRight = B(pCornerRight);
+            var cfg = ROW_CFG[cornerRight ? 'true' : 'false'];
+            var placed = [];
+
+            var insetPR = B(pPlugPR) ? Bnum(pPlugThickness) : 0;
+            var insetLV = B(pPlugLV) ? Bnum(pPlugThickness) : 0;
+            var rowH = Hnum(pRowHeight);
+            var needStretchY = Math.abs(rowH - DEFAULT_ROW_H) > 2;
+
+            lines.push('Высота ряда: ' + r1(rowH) + ' мм');
+
+            // Создаем хост-панель
+            host = createHostPanel();
+            lines.push('Хост-панель создана');
+
+            var fragName = cornerRight ? FRAG_RIGHT : FRAG_LEFT;
+            var rotAngle = 180;
+
+            var sinkFile = findFragmentFile(pDirLow.Value, fragName, []);
+            if (!sinkFile) throw new Error('Мойка «' + fragName + '» не найдена');
+
+            // Монтируем мойку
+            var sinkAdded = mountFragment(sinkFile, host, lines);
+            rotateFragment(sinkAdded, rotAngle, lines);
+
+            var sinkBox = measAll(sinkAdded);
+            if (!sinkBox) throw new Error('Не удалось измерить мойку');
+
+            if (needStretchY) {
+                var rSinkY = stretchRowHeight(sinkAdded, rowH, lines);
+                if (rSinkY.ok) lines.push('Мойка по Y: ' + r1(rSinkY.before) + ' -> ' + r1(rSinkY.after));
+                sinkBox = measAll(sinkAdded) || sinkBox;
+            }
+
+            // Сдвиг мойки в (0,0,0)
+            var dx = 0 - sinkBox.min.x;
+            var dy = 0 - sinkBox.min.y;
+            var dz = 0 - sinkBox.min.z;
+            shiftAll(sinkAdded, dx, dy, dz);
+            Action.Commit();
+
+            sinkBox = measAll(sinkAdded);
+            lines.push('Мойка: X[' + r1(sinkBox.min.x) + '..' + r1(sinkBox.max.x) + '] Y[' + r1(sinkBox.min.y) + '..' + r1(sinkBox.max.y) + '] Z[' + r1(sinkBox.min.z) + '..' + r1(sinkBox.max.z) + ']');
+            placed.push({ added: sinkAdded, box: sinkBox, isFridge: false, isSink: true });
+
+            var d0x = 0 - sinkBox.min.x;
+            var d0y = 0 - sinkBox.min.y;
+            var d0z = 0 - sinkBox.min.z;
+
+            // Строим ряды
+            var rowX = buildRow('X', cfg.X, B(pFridgeX), B(pPenalX), B(pOvenX), host, sinkAdded, sinkBox, d0x, insetPR, rowH, needStretchY, lines, placed);
+            if (B(pPlugPR) && normPath(pDirPlug.Value)) addPlugToRow('X', cfg.X, PLUG_PR_NAME, host, sinkAdded, sinkBox, d0x, lines, placed);
+
+            var rowZ = buildRow('Z', cfg.Z, B(pFridgeZ), B(pPenalZ), B(pOvenZ), host, sinkAdded, sinkBox, d0z, insetLV, rowH, needStretchY, lines, placed);
+            if (B(pPlugLV) && normPath(pDirPlug.Value)) addPlugToRow('Z', cfg.Z, PLUG_LV_NAME, host, sinkAdded, sinkBox, d0z, lines, placed);
+
+            lines.push('');
+            lines.push('=== НУМЕРАЦИЯ ===');
+            numberBlocks(placed, lines);
+
+            lines.push('');
+            lines.push('=== СВОДКА ===');
+            lines.push('Ряд X: ' + r1(rowX.gap) + ' мм (' + rowX.gapTxt + ')');
+            lines.push('Ряд Z: ' + r1(rowZ.gap) + ' мм (' + rowZ.gapTxt + ')');
+
+            alert(lines.join('\n'));
+
+        } catch (err) {
+            try { alert('Ошибка: ' + (err && err.message ? err.message : err)); } catch (eA) {}
+        } finally {
+            // Удаляем хост-панель
+            if (host) deleteHostPanel();
+            try { Action.Finish(); } catch (e) { try { Action.Cancel(); } catch (e2) {} }
+        }
+    });
+};
+
+// ================= [7] ЗАПУСК =================
+try { Action.Properties.Load(FILE_OPTIONS); } catch (e) {}
+try { Action.OnFinish = function () { try { Action.Properties.Save(FILE_OPTIONS); } catch (e2) {} }; } catch (e) {}
+Action.Continue();
